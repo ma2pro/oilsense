@@ -1,10 +1,12 @@
--- Supabase の無料プロジェクト自動休止(7日間の低活動)を防ぐためのハートビート用テーブル。
--- .github/workflows/keepalive.yml が毎日1行INSERTする。
+-- 【経緯】この方式は機能しなかった。テーブルは作成済みだが現在は使っていない。
 --
--- records への 401 GET では活動とみなされず休止したため、
--- 「成功する書き込み」に変更した経緯がある。
+-- Supabase の無料プロジェクト自動休止を防ぐため、日次で1行INSERTしていた。
+-- しかし最終測定の10日後に休止した（その前に試した日次GETでは8日後）。
+-- 公式の文言は "low activity in a 7-day period" で、1日1行の書き込みは定義上
+-- 「低活動」にあたるため、安価な keepalive では原理的に防げないと結論した。
+-- 詳細は .github/workflows/keepalive.yml のコメントを参照。
 --
--- SQL Editor で一度だけ実行すること。
+-- テーブル自体は無害なので残してある。再作成が必要になった場合に備えて記録。
 
 create table if not exists public.heartbeats (
   id     uuid primary key default gen_random_uuid(),

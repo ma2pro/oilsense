@@ -1,25 +1,28 @@
 #
-# Supabase の無料プロジェクトは7日間の低活動で自動休止する。公式ドキュメントに
-# 「活動」の定義はなく、回避策として明示されているのは有料プランのみ。
+# 【経緯】keepalive としては機能しなかったため、定期実行を停止した。
 #
-# 第1版は records への GET を送っていたが、RLS により 401 で拒否される読み取り
-# だったため活動とみなされず、毎日実行していたにもかかわらず最後の実測定から
-# 8日後(2026-10-29)に休止した。
+# Supabase の無料プロジェクトは定期的に自動休止する。これを防ごうと2通り試したが、
+# どちらも失敗した。
 #
-# そこで専用テーブルへ「成功する INSERT」を送る方式に変更する。拒否される読み取り
-# とは質的に異なるため、活動として数えられる見込みが高い。有効かどうかは8日以上
-# 休止しないことで判断する。
+#   方式1: 日次 GET（RLS に拒否される 401 の読み取り）  → 最終測定の 8日後に休止
+#   方式2: 日次 INSERT（heartbeats への成功する書き込み）→ 最終測定の10日後に休止
 #
-# 事前に supabase/heartbeats.sql を SQL Editor で実行しておくこと。
+# 公式ドキュメントの文言は "low activity in a 7-day period" で「活動」の定義はなく、
+# 1日1行の書き込みは定義上「低活動」にあたる。つまり安価な keepalive では原理的に
+# 防げない。公式に明示された回避策は有料プラン（月$25）のみ。
 #
-# 失敗時はジョブを失敗させる。GitHub の通知で休止や障害に気づくための監視を兼ねる。
+# 休止しても未送信データは端末に残り、復帰後に自動再送されるため実害は遅延のみ。
+# よって休止を受け入れ、課金や他サービスへの移行は配布に踏み切る時点で判断する。
 #
-name: Supabase keepalive
+# 毎日失敗し続けると通知が埋もれるので schedule を外した。手動実行は残してあるので、
+# 「いま生きているか」を確かめたいときに使える（休止からの復帰はダッシュボードの
+# Restore project が必要で、このワークフローでは起こせない）。
+#
+name: Supabase health check
 
 on:
-  schedule:
-    # 毎日 03:17 UTC（日本時間 12:17）
-    - cron: '17 3 * * *'
+  # schedule による定期実行は停止中。再開するならこのコメントを外す
+  # - cron: '17 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -29,7 +32,7 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Write heartbeat row
+      - name: Check Supabase availability
         env:
           # 公開鍵（Publishable key）。RLS で INSERT のみ許可しており、
           # 露出しても他人のデータは読めず消せない。秘密情報ではない。
@@ -37,28 +40,15 @@ jobs:
           SUPABASE_KEY: sb_publishable_qTsNo2hG56DmfLw_LEZSNQ_uLNNfyNA
         run: |
           set -u
-          URL="${SUPABASE_URL}/rest/v1/heartbeats"
-          code=000
-          for attempt in 1 2 3; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 25 \
-                     -X POST \
-                     -H "apikey: ${SUPABASE_KEY}" \
-                     -H "Authorization: Bearer ${SUPABASE_KEY}" \
-                     -H "Content-Type: application/json" \
-                     -H "Prefer: return=minimal" \
-                     --data '{"source":"github-actions"}' \
-                     "$URL" || echo 000)
-            echo "attempt ${attempt}: HTTP ${code}"
-            if [ "$code" = "201" ] || [ "$code" = "200" ]; then
-              echo "Heartbeat written. Supabase project is awake."
-              exit 0
-            fi
-            # 404 はテーブル未作成。リトライしても無駄なので即座に終わる
-            if [ "$code" = "404" ]; then
-              echo "::error::heartbeats テーブルが存在しません。supabase/heartbeats.sql を SQL Editor で実行してください"
-              exit 1
-            fi
-            [ "$attempt" -lt 3 ] && sleep 30
-          done
-          echo "::error::Supabase に到達できません（最終 HTTP ${code}）。プロジェクトが休止した可能性があります: ${SUPABASE_URL}"
+          # RLS が SELECT を拒否して 401 を返せば、プロジェクトは稼働している
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 25 \
+                   -H "apikey: ${SUPABASE_KEY}" \
+                   -H "Authorization: Bearer ${SUPABASE_KEY}" \
+                   "${SUPABASE_URL}/rest/v1/records?select=id&limit=1" || echo 000)
+          echo "HTTP ${code}"
+          if [ "$code" = "401" ] || [ "$code" = "200" ]; then
+            echo "稼働中です。"
+            exit 0
+          fi
+          echo "::error::到達できません（HTTP ${code}）。休止している可能性があります。ダッシュボードの Restore project で復帰させてください: ${SUPABASE_URL}"
           exit 1
